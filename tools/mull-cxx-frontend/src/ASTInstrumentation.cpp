@@ -76,7 +76,12 @@ void ASTInstrumentation::addMutantStringDefinition(std::string identifier, int m
   /// actual definitions. Without this workaround, only a declaration of a new
   /// function will appear in the generated LLVM IR.
   /// TODO: Is it the only place to make the codegen generate the function definition?
+  /// LLVM 24 renamed WeakTopLevelDecls to SynthesizedTopLevelDecls.
+#if LLVM_VERSION_MAJOR >= 24
+  sema.addSynthesizedTopLevelDecl(varDecl);
+#else
   sema.WeakTopLevelDecls().push_back(varDecl);
+#endif
 }
 
 clang::FunctionDecl *ASTInstrumentation::getGetenvFuncDecl() {
