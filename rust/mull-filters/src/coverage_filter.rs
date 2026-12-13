@@ -1,15 +1,19 @@
 use crate::file_ranges::{FileRanges, Span};
 use crate::{FilterDecision, MutantFilter};
 use llvm_profparser::coverage::coverage_mapping::CoverageMapping;
+use llvm_profparser::coverage::{
+    Counter, CounterType, ExprKind, Expression, RegionKind, SourceLocation,
+};
 use mull_core::diagnostics::MullDiagnostics;
 use mull_core::{diag_debug, diag_warning};
 use mull_state::{ExecutionStatus, Mutant};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Filter that skips mutants in code not covered by tests
 pub struct CoverageFilter {
-    /// Uncovered regions per file, no regions for fully covered files
-    uncovered_ranges: FileRanges,
+    /// Covered and uncovered code per file
+    ranges: CoverageRanges,
     /// Whether to include uncovered mutants anyway
     include_not_covered: bool,
 }
@@ -23,14 +27,14 @@ impl CoverageFilter {
         include_not_covered: bool,
         debug_coverage: bool,
     ) -> Self {
-        let uncovered_ranges = if profile_path.is_empty() {
-            FileRanges::default()
+        let ranges = if profile_path.is_empty() {
+            CoverageRanges::default()
         } else {
             load_coverage_from_profile_path(diag, profile_path, object_files, debug_coverage)
         };
 
         Self {
-            uncovered_ranges,
+            ranges,
             include_not_covered,
         }
     }
@@ -38,21 +42,25 @@ impl CoverageFilter {
     /// Create an empty coverage filter (no filtering)
     pub fn empty(include_not_covered: bool) -> Self {
         Self {
-            uncovered_ranges: FileRanges::default(),
+            ranges: CoverageRanges::default(),
             include_not_covered,
         }
     }
 
     /// Check if a mutant is covered by tests
     pub fn covered(&self, mutant: &Mutant) -> bool {
-        // A file without coverage data counts as covered
+        // Covered by any function (template instantiations, inline copies) counts as covered;
+        // code or a file without coverage data counts as covered too
         let location = &mutant.location;
-        self.uncovered_ranges.contains(
-            &location.filepath,
-            location.begin_line,
-            location.begin_column,
-            true,
-        ) != Some(true)
+        let contains = |ranges: &FileRanges| {
+            ranges.contains(
+                &location.filepath,
+                location.begin_line,
+                location.begin_column,
+                true,
+            ) == Some(true)
+        };
+        contains(&self.ranges.covered) || !contains(&self.ranges.uncovered)
     }
 }
 
@@ -84,9 +92,7 @@ fn load_coverage_from_profile_path(
     profile_path: &str,
     object_files: &[String],
     debug_coverage: bool,
-) -> FileRanges {
-    let mut uncovered_ranges = FileRanges::default();
-
+) -> CoverageRanges {
     // Parse the instrumentation profile
     let profile = match llvm_profparser::parse(profile_path) {
         Ok(p) => p,
@@ -97,7 +103,7 @@ fn load_coverage_from_profile_path(
                 profile_path,
                 e
             );
-            return uncovered_ranges;
+            return CoverageRanges::default();
         }
     };
 
@@ -116,35 +122,75 @@ fn load_coverage_from_profile_path(
         Ok(cm) => cm,
         Err(e) => {
             diag_warning!(diag, "Cannot parse coverage mapping: {}", e);
-            return uncovered_ranges;
+            return CoverageRanges::default();
         }
     };
 
-    // Generate the coverage report
-    let report = match coverage_mapping.generate_report() {
-        Ok(r) => r,
-        Err(e) => {
-            diag_warning!(diag, "Cannot generate coverage report: {}", e);
-            return uncovered_ranges;
+    // Segments with the innermost region's count, per file, from every function record
+    let mut segments: BTreeMap<PathBuf, Vec<(Span, i64)>> = BTreeMap::new();
+    for info in coverage_mapping.mapping_info_iter() {
+        let info = match info {
+            Ok(info) => info,
+            Err(e) => {
+                diag_warning!(diag, "Cannot parse coverage mapping: {}", e);
+                continue;
+            }
+        };
+        for function in &info.cov_fun {
+            let paths = info.get_files_from_id(function.header.filenames_ref);
+            let counts = match profile.find_record_by_hash(function.header.name_hash) {
+                // A record from another build of this function is ignored, as in llvm-cov
+                Some(record)
+                    if record
+                        .hash
+                        .is_some_and(|hash| hash != function.header.fn_hash) =>
+                {
+                    continue;
+                }
+                Some(record) => record.record.counts.as_slice(),
+                None => &[],
+            };
+            let mut counters = CounterValues::new(&function.expressions, counts);
+            let mut regions_by_file: BTreeMap<usize, Vec<CountedRegion>> = BTreeMap::new();
+            for region in &function.regions {
+                // Branch regions count only one outcome, expansion and skipped ones have no count
+                if region.kind != RegionKind::Code {
+                    continue;
+                }
+                regions_by_file
+                    .entry(region.file_id)
+                    .or_default()
+                    .push(CountedRegion::new(
+                        &region.loc,
+                        counters.evaluate(&region.count),
+                    ));
+            }
+            for (file_id, regions) in regions_by_file {
+                if let Some(path) = paths.get(file_id) {
+                    segments
+                        .entry(path.clone())
+                        .or_default()
+                        .extend(innermost_segments(regions));
+                }
+            }
         }
-    };
+    }
 
     // A profile in which nothing at all was executed (a mismatch between the profile and the
     // objects, or tests that did not run) would mark every mutant as not covered.
-    let any_hit = report
-        .files
+    let any_hit = segments
         .values()
-        .any(|file| file.hits.values().any(|&count| count > 0));
+        .any(|file| file.iter().any(|&(_, count)| count > 0));
     if !any_hit {
         diag_warning!(
             diag,
             "The coverage report shows no executed code, coverage disabling filtering"
         );
-        return uncovered_ranges;
+        return CoverageRanges::default();
     }
 
-    // Extract uncovered regions (those with 0 hits)
-    for (file_path, coverage_result) in &report.files {
+    let mut ranges = CoverageRanges::default();
+    for (file_path, file_segments) in &segments {
         let file_str = file_path.to_string_lossy().to_string();
         let abs_path = Path::new(&file_str)
             .canonicalize()
@@ -156,15 +202,16 @@ fn load_coverage_from_profile_path(
             .chain(abs_path.as_deref().ok())
             .collect();
         for path in &paths {
-            uncovered_ranges.add_file(path);
+            ranges.covered.add_file(path);
+            ranges.uncovered.add_file(path);
         }
 
-        for (loc, &count) in &coverage_result.hits {
-            if count == 0 {
-                let begin = (loc.line_start as u64, loc.column_start as u64);
-                let end = (loc.line_end as u64, loc.column_end as u64);
-
+        for &(span, count) in file_segments {
+            let target = if count > 0 {
+                &mut ranges.covered
+            } else {
                 if debug_coverage {
+                    let (begin, end) = span.bounds();
                     diag_debug!(
                         diag,
                         "mull-coverage: {}:{}:{}:{}:{}",
@@ -175,15 +222,153 @@ fn load_coverage_from_profile_path(
                         end.1
                     );
                 }
-
-                for path in &paths {
-                    uncovered_ranges.insert(path, Span::new(begin, end));
-                }
+                &mut ranges.uncovered
+            };
+            for path in &paths {
+                target.insert(path, span);
             }
         }
     }
 
-    uncovered_ranges.finish()
+    CoverageRanges {
+        covered: ranges.covered.finish(),
+        uncovered: ranges.uncovered.finish(),
+    }
+}
+
+/// Code covered and not covered by tests; code in neither has no coverage data
+#[derive(Default)]
+struct CoverageRanges {
+    covered: FileRanges,
+    uncovered: FileRanges,
+}
+
+/// Bit 31 of the end column marks a gap region, which is otherwise a code region
+const GAP_REGION_BIT: usize = 1 << 31;
+
+/// A region with inclusive (line, column) bounds and its execution count
+#[derive(Debug, Clone, Copy)]
+struct CountedRegion {
+    begin: (u64, u64),
+    end: (u64, u64),
+    count: i64,
+}
+
+impl CountedRegion {
+    fn new(loc: &SourceLocation, count: i64) -> Self {
+        // llvm_profparser reads a whole-line region as ending at usize::MAX
+        let column_end = if loc.column_end == usize::MAX {
+            u64::MAX
+        } else {
+            (loc.column_end & !GAP_REGION_BIT) as u64
+        };
+        Self {
+            begin: (loc.line_start as u64, loc.column_start as u64),
+            end: (loc.line_end as u64, column_end),
+            count,
+        }
+    }
+}
+
+/// Position right after `position`
+fn next_position((line, column): (u64, u64)) -> (u64, u64) {
+    if column == u64::MAX {
+        (line + 1, 0)
+    } else {
+        (line, column + 1)
+    }
+}
+
+/// Position right before `position`; columns start at 1
+fn previous_position((line, column): (u64, u64)) -> (u64, u64) {
+    if column == 0 {
+        (line - 1, u64::MAX)
+    } else {
+        (line, column - 1)
+    }
+}
+
+/// Splits one function's regions in one file into disjoint spans, each with the count of the
+/// innermost region covering it, like llvm-cov's segments.
+fn innermost_segments(mut regions: Vec<CountedRegion>) -> Vec<(Span, i64)> {
+    // Outer regions first; of identical ones the highest count ends up on top
+    regions.sort_by(|lhs, rhs| {
+        lhs.begin
+            .cmp(&rhs.begin)
+            .then(rhs.end.cmp(&lhs.end))
+            .then(lhs.count.cmp(&rhs.count))
+    });
+    let mut boundaries: Vec<(u64, u64)> = regions
+        .iter()
+        .flat_map(|region| [region.begin, next_position(region.end)])
+        .collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut segments = vec![];
+    let mut open: Vec<&CountedRegion> = vec![];
+    let mut next = 0;
+    for window in boundaries.windows(2) {
+        let (from, to) = (window[0], window[1]);
+        while open
+            .last()
+            .is_some_and(|region| next_position(region.end) <= from)
+        {
+            open.pop();
+        }
+        while next < regions.len() && regions[next].begin == from {
+            open.push(&regions[next]);
+            next += 1;
+        }
+        if let Some(region) = open.last() {
+            segments.push((Span::new(from, previous_position(to)), region.count));
+        }
+    }
+    segments
+}
+
+/// Counter values of one function, expressions evaluated on demand
+struct CounterValues<'a> {
+    expressions: &'a [Expression],
+    counts: &'a [u64],
+    evaluated: Vec<Option<i64>>,
+}
+
+impl<'a> CounterValues<'a> {
+    fn new(expressions: &'a [Expression], counts: &'a [u64]) -> Self {
+        Self {
+            expressions,
+            counts,
+            evaluated: vec![None; expressions.len()],
+        }
+    }
+
+    fn evaluate(&mut self, counter: &Counter) -> i64 {
+        let id = counter.id as usize;
+        match counter.kind {
+            CounterType::Zero => 0,
+            CounterType::ProfileInstrumentation => {
+                self.counts.get(id).map_or(0, |&count| count as i64)
+            }
+            CounterType::Expression(_) => {
+                if let Some(Some(value)) = self.evaluated.get(id) {
+                    return *value;
+                }
+                let Some(expression) = self.expressions.get(id) else {
+                    return 0;
+                };
+                let (kind, lhs, rhs) = (expression.kind, expression.lhs, expression.rhs);
+                let lhs = self.evaluate(&lhs);
+                let rhs = self.evaluate(&rhs);
+                let value = match kind {
+                    ExprKind::Add => lhs.saturating_add(rhs),
+                    ExprKind::Subtract => lhs.saturating_sub(rhs),
+                };
+                self.evaluated[id] = Some(value);
+                value
+            }
+        }
+    }
 }
 
 /// Check if an object file has coverage instrumentation, i.e. both the coverage map and the
@@ -237,7 +422,10 @@ mod tests {
             }
         }
         CoverageFilter {
-            uncovered_ranges: uncovered_ranges.finish(),
+            ranges: CoverageRanges {
+                covered: FileRanges::default(),
+                uncovered: uncovered_ranges.finish(),
+            },
             include_not_covered: false,
         }
     }
@@ -279,7 +467,10 @@ mod tests {
         let mut uncovered_ranges = FileRanges::default();
         uncovered_ranges.insert(path, Span::new(begin, end));
         CoverageFilter {
-            uncovered_ranges: uncovered_ranges.finish(),
+            ranges: CoverageRanges {
+                covered: FileRanges::default(),
+                uncovered: uncovered_ranges.finish(),
+            },
             include_not_covered: false,
         }
     }
@@ -357,6 +548,116 @@ mod tests {
     fn ambiguous_file_name_counts_as_covered() {
         let filter = filter_with(&[("/build/a/util.cpp", &[2]), ("/build/b/util.cpp", &[2])]);
         assert!(filter.covered(&mutant_at("/sandbox/util.cpp", 2)));
+    }
+
+    fn region(begin: (u64, u64), end: (u64, u64), count: i64) -> CountedRegion {
+        CountedRegion { begin, end, count }
+    }
+
+    fn filter_with_regions(path: &str, functions: &[&[CountedRegion]]) -> CoverageFilter {
+        let mut ranges = CoverageRanges::default();
+        for regions in functions {
+            for (span, count) in innermost_segments(regions.to_vec()) {
+                if count > 0 {
+                    ranges.covered.insert(path, span);
+                } else {
+                    ranges.uncovered.insert(path, span);
+                }
+            }
+        }
+        CoverageFilter {
+            ranges: CoverageRanges {
+                covered: ranges.covered.finish(),
+                uncovered: ranges.uncovered.finish(),
+            },
+            include_not_covered: false,
+        }
+    }
+
+    #[test]
+    fn executed_region_inside_unexecuted_region_is_covered() {
+        // A switch body: zero-count gap region around the executed cases
+        let filter = filter_with_regions(
+            "/src/main.c",
+            &[&[
+                region((1, 43), (15, 2), 5),
+                region((2, 17), (13, 14), 0),
+                region((5, 3), (13, 14), 3),
+                region((10, 3), (11, 17), 0),
+            ]],
+        );
+        assert!(filter.covered(&mutant_at_column("/src/main.c", 6, 12)));
+        assert!(!filter.covered(&mutant_at_column("/src/main.c", 11, 14)));
+        assert!(filter.covered(&mutant_at_column("/src/main.c", 12, 5)));
+        assert!(!filter.covered(&mutant_at_column("/src/main.c", 2, 20)));
+    }
+
+    #[test]
+    fn unexecuted_region_inside_executed_region_is_not_covered() {
+        let filter = filter_with_regions(
+            "/src/main.c",
+            &[&[region((1, 1), (10, 1), 1), region((4, 5), (6, 5), 0)]],
+        );
+        assert!(filter.covered(&mutant_at_column("/src/main.c", 4, 4)));
+        assert!(!filter.covered(&mutant_at_column("/src/main.c", 4, 5)));
+        assert!(!filter.covered(&mutant_at_column("/src/main.c", 6, 5)));
+        assert!(filter.covered(&mutant_at_column("/src/main.c", 6, 6)));
+    }
+
+    #[test]
+    fn code_executed_in_any_function_is_covered() {
+        // Two instantiations of the same template, only one of them executed
+        let filter = filter_with_regions(
+            "/src/main.cpp",
+            &[&[region((3, 10), (5, 2), 0)], &[region((3, 10), (5, 2), 2)]],
+        );
+        assert!(filter.covered(&mutant_at_column("/src/main.cpp", 4, 5)));
+    }
+
+    #[test]
+    fn gap_bit_is_removed_from_the_end_column() {
+        let loc = SourceLocation {
+            line_start: 2,
+            column_start: 17,
+            line_end: 13,
+            column_end: GAP_REGION_BIT | 14,
+        };
+        assert_eq!(CountedRegion::new(&loc, 0).end, (13, 14));
+
+        let whole_line = SourceLocation {
+            line_start: 2,
+            column_start: 1,
+            line_end: 2,
+            column_end: usize::MAX,
+        };
+        assert_eq!(CountedRegion::new(&whole_line, 0).end, (2, u64::MAX));
+    }
+
+    #[test]
+    fn expressions_are_evaluated_from_counters() {
+        let counter = |id| Counter::instrumentation(id);
+        let expression = |kind, lhs, rhs| {
+            let mut expression = Expression::new(lhs, rhs);
+            expression.set_kind(kind);
+            expression
+        };
+        let subtract = Counter {
+            kind: CounterType::Expression(ExprKind::Subtract),
+            id: 0,
+        };
+        let add = Counter {
+            kind: CounterType::Expression(ExprKind::Add),
+            id: 1,
+        };
+        let expressions = [
+            expression(ExprKind::Subtract, counter(0), counter(1)),
+            expression(ExprKind::Add, subtract, counter(1)),
+        ];
+        let mut values = CounterValues::new(&expressions, &[5, 3]);
+        assert_eq!(values.evaluate(&subtract), 2);
+        assert_eq!(values.evaluate(&add), 5);
+        assert_eq!(values.evaluate(&counter(7)), 0);
+        assert_eq!(values.evaluate(&Counter::default()), 0);
     }
 
     /// A minimal relocatable ELF64 file with empty sections of the given names.

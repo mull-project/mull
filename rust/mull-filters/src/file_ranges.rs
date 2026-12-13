@@ -23,6 +23,10 @@ impl Span {
         (self.begin.0, self.end.0)
     }
 
+    pub(crate) fn bounds(&self) -> ((u64, u64), (u64, u64)) {
+        (self.begin, self.end)
+    }
+
     pub(crate) fn contains(&self, line: u64, column: u64) -> bool {
         self.begin <= (line, column) && (line, column) <= self.end
     }
