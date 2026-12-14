@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.2] - 14 Dec 2026
+
+- Fixed covered mutants inside `switch` statements being reported as Not Covered [#1240](https://github.com/mull-project/mull/issues/1240) [#1242](https://github.com/mull-project/mull/pull/1242)
+- Improved template handling in `mull-rewriter` [#1234](https://github.com/mull-project/mull/pull/1234)
+
+- [All the changes](https://github.com/mull-project/mull/pulls?q=is%3Apr+merged%3A2026-11-19..2026-12-14)
+
 ## [0.39.1] - 19 Nov 2026
 
 - Fixed a crash in junk detection when a translation unit uses a precompiled header (by [@xolom](https://github.com/xolom)) [#1230](https://github.com/mull-project/mull/pull/1230)
