@@ -14,3 +14,4 @@ try-import .bazel.buildbuddy.rc
 try-import .bazel.compilation_mode.bazelrc
 try-import .bazel.build_salt.bazelrc
 try-import .bazel.debug.bazelrc
+try-import .bazel.local.bazelrc

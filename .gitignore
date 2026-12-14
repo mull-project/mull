@@ -29,4 +29,5 @@ MODULE.bazel.lock
 .bazel.compilation_mode.bazelrc
 .bazel.build_salt.bazelrc
 .bazel.debug.bazelrc
+.bazel.local.bazelrc
 rust-project.json
