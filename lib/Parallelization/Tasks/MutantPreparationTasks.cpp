@@ -128,6 +128,14 @@ void InsertMutationTrampolinesTask::insertTrampolines(Bitcode &bitcode,
   llvm::Type *charPtr = getPointerTo(llvm::Type::getInt8Ty(context));
   llvm::FunctionType *getEnvType = llvm::FunctionType::get(charPtr, { charPtr }, false);
   llvm::Value *getenv = module->getOrInsertFunction("getenv", getEnvType).getCallee();
+
+  // getenv is slow, so each mutant calls it once and keeps the result in a global.
+  // The global is atomic because several threads can run the same mutant.
+  llvm::IntegerType *stateType = llvm::Type::getInt8Ty(context);
+  auto unknown = llvm::ConstantInt::get(stateType, 0);
+  auto disabled = llvm::ConstantInt::get(stateType, 1);
+  auto enabled = llvm::ConstantInt::get(stateType, 2);
+
   for (auto pair : bitcode.getMutationPointsMap()) {
     llvm::Function *original = pair.first;
 
@@ -180,6 +188,13 @@ void InsertMutationTrampolinesTask::insertTrampolines(Bitcode &bitcode,
           getEnvType, getenv, { mutantName }, "check_mutation", BB_WRAP_ITERATOR(predicate));
       predicate->setOperand(0, getEnvCall);
 
+      auto state = new llvm::GlobalVariable(
+          *module, stateType, false, llvm::GlobalValue::PrivateLinkage, unknown);
+      auto newState =
+          llvm::SelectInst::Create(predicate, enabled, disabled, "new_state", mutationCheckBlock);
+      auto storeState = new llvm::StoreInst(newState, state, mutationCheckBlock);
+      storeState->setAtomic(llvm::AtomicOrdering::Monotonic);
+
       llvm::BasicBlock *mutationBlock =
           llvm::BasicBlock::Create(context, point->getUserIdentifier(), original);
       if (configuration.debug.trace_mutants) {
@@ -189,7 +204,16 @@ void InsertMutationTrampolinesTask::insertTrampolines(Bitcode &bitcode,
 
       createCondBr(predicate, mutationBlock, head, mutationCheckBlock);
       createBr(trampolineCall, mutationBlock);
-      head = mutationCheckBlock;
+
+      // Runs first, and goes to mutationCheckBlock only if the state is unknown
+      llvm::BasicBlock *stateBlock =
+          llvm::BasicBlock::Create(context, point->getUserIdentifier() + "_state", original);
+      auto loadState = new llvm::LoadInst(stateType, state, "state", stateBlock);
+      loadState->setAtomic(llvm::AtomicOrdering::Monotonic);
+      auto stateSwitch = llvm::SwitchInst::Create(loadState, mutationCheckBlock, 2, stateBlock);
+      stateSwitch->addCase(disabled, head);
+      stateSwitch->addCase(enabled, mutationBlock);
+      head = stateBlock;
     }
 
     createBr(head, entry);
