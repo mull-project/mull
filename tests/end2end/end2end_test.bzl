@@ -36,6 +36,9 @@ TEST_ARGS=({test_args})
 
 export MULL_CONFIG
 
+# Killed mutants leave gtest's marker file behind, and bazel fails the test
+unset TEST_PREMATURE_EXIT_FILE
+
 # Kills are shared between the test binaries, a fresh cache per attempt
 CACHE_PATH="${{TEST_TMPDIR:-$(mktemp -d)}}/mull-cache.sqlite"
 rm -f "$CACHE_PATH" "$CACHE_PATH"-*
