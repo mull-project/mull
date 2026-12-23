@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.40.0] - 23 Dec 2026
+
+- Improved performance of mutated programs: each mutant now calls `getenv` only once (by [@sansblues](https://github.com/sansblues)) [#1245](https://github.com/mull-project/mull/pull/1245)
+
+- [All the changes](https://github.com/mull-project/mull/pulls?q=is%3Apr+merged%3A2026-12-14..2026-12-23)
+
 ## [0.39.2] - 14 Dec 2026
 
 - Fixed covered mutants inside `switch` statements being reported as Not Covered [#1240](https://github.com/mull-project/mull/issues/1240) [#1242](https://github.com/mull-project/mull/pull/1242)
