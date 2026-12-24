@@ -3,6 +3,7 @@
 #include "mull/JunkDetection/CXX/CompilationDatabase.h"
 #include "mull/SourceLocation.h"
 
+#include <clang/AST/Mangle.h>
 #include <clang/Frontend/ASTUnit.h>
 
 #include <memory>
@@ -31,6 +32,8 @@ public:
   clang::Decl *getDecl(clang::SourceLocation &location);
   /// The definition, e.g. a template instantiation, emitted under the mangled name
   clang::FunctionDecl *getFunction(const std::string &mangledName);
+  /// The name in the IR, not for constructors and destructors: they have several
+  std::string getMangledName(const clang::FunctionDecl *function);
   bool hasAST() const;
 
 private:
@@ -43,6 +46,8 @@ private:
 
   std::unique_ptr<clang::ASTUnit> ast;
   std::vector<clang::Decl *> decls;
+  /// Built on first use
+  std::unique_ptr<clang::MangleContext> mangler;
   /// Built on first use
   std::optional<std::unordered_map<std::string, clang::FunctionDecl *>> functionsByName;
 #if LLVM_VERSION_MAJOR >= 18

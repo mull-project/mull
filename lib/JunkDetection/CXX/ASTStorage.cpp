@@ -292,6 +292,20 @@ clang::FunctionDecl *ASTUnitWrapper::getFunction(const std::string &mangledName)
   return it == functionsByName->end() ? nullptr : it->second;
 }
 
+std::string ASTUnitWrapper::getMangledName(const clang::FunctionDecl *function) {
+  assert(ast);
+  if (!mangler) {
+    mangler.reset(ast->getASTContext().createMangleContext());
+  }
+  if (!mangler->shouldMangleDeclName(function)) {
+    return function->getNameAsString();
+  }
+  std::string name;
+  llvm::raw_string_ostream stream(name);
+  mangler->mangleName(clang::GlobalDecl(function), stream);
+  return stream.str();
+}
+
 bool ASTUnitWrapper::hasAST() const {
   return ast != nullptr;
 }
