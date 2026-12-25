@@ -263,6 +263,11 @@ pub struct RunnerCli {
     #[arg(long = "test-program", value_name = "PATH")]
     pub test_program: Option<String>,
 
+    /// Identifier of the test program recorded in execution results.
+    /// Defaults to the canonical path to the test program.
+    #[arg(long = "test-id", value_name = "ID")]
+    pub test_id: Option<String>,
+
     /// Number of parallel workers for mutation search.
     #[arg(long, value_name = "N")]
     pub workers: Option<u32>,

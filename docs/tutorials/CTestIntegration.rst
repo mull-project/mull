@@ -53,8 +53,11 @@ In case of ``fmt``, you can do it as follows. The snippet relies on the knowledg
     for test_case in $(ctest --show-only | grep 'Test .*:' | awk ' { print $3} ');
     do
       echo "Testing $test_case"
-      mull-runner --allow-surviving --reporters SQLite --report-name fmt ./bin/$test_case
+      mull-runner --test-id "$test_case" --allow-surviving --reporters SQLite --report-name fmt ./bin/$test_case
     done
+
+Passing ``--test-id`` records the CTest name in the SQLite report, so the report shows which
+test target killed each mutant after the results are combined.
 
 After all the runs are completed, you can use ``mull-reporter`` to analyze :doc:`multiple test targets <./MultipleTestTargets>`:
 

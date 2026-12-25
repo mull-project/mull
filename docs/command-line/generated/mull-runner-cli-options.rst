@@ -15,6 +15,9 @@
          --test-program <PATH>
              Path to a test program (if different from input executable)
 
+         --test-id <ID>
+             Identifier of the test program recorded in execution results. Defaults to the canonical path to the test program
+
          --workers <N>
              Number of parallel workers for mutation search
 
