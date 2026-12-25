@@ -1,12 +1,46 @@
 use mull_state::{sqlite, ExecutionResult, ExecutionStatus, Mutant};
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use twox_hash::XxHash3_128;
+
+#[derive(Debug)]
+pub enum CacheOpenError {
+    Sqlite(rusqlite::Error),
+    IncompatibleSchema,
+}
+
+impl fmt::Display for CacheOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CacheOpenError::Sqlite(err) => err.fmt(f),
+            CacheOpenError::IncompatibleSchema => write!(
+                f,
+                "the cache was created with an incompatible schema; delete it or pass a different --cache-path"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CacheOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CacheOpenError::Sqlite(err) => Some(err),
+            CacheOpenError::IncompatibleSchema => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for CacheOpenError {
+    fn from(err: rusqlite::Error) -> Self {
+        CacheOpenError::Sqlite(err)
+    }
+}
 
 /// What a run is: the cache file it uses by default and its rows in a shared cache
 #[derive(Debug, Clone)]
@@ -90,8 +124,15 @@ impl Cache {
         identity: &str,
         fingerprint: &str,
         busy_timeout: Duration,
-    ) -> rusqlite::Result<Self> {
+        reset_incompatible_schema: bool,
+    ) -> Result<Self, CacheOpenError> {
         let mut conn = sqlite::connect_cache(path, busy_timeout)?;
+        if !sqlite::cache_schema_matches(&conn)? {
+            if !reset_incompatible_schema {
+                return Err(CacheOpenError::IncompatibleSchema);
+            }
+            sqlite::reset_cache(&conn)?;
+        }
         sqlite::prepare_cache(&conn)?;
         let dropped = sqlite::refresh_run(&mut conn, identity, fingerprint)?;
         Ok(Self {
@@ -194,6 +235,14 @@ mod tests {
             running_time: 7,
             stdout_output: "out".into(),
             stderr_output: "err".into(),
+            test_id: None,
+        }
+    }
+
+    fn result_for(test_id: &str, status: ExecutionStatus) -> ExecutionResult {
+        ExecutionResult {
+            test_id: Some(test_id.to_string()),
+            ..result(status)
         }
     }
 
@@ -202,7 +251,14 @@ mod tests {
     }
 
     fn open_built(dir: &TempDir, identity: &str, fingerprint: &str) -> Cache {
-        Cache::open(&dir.db(), identity, fingerprint, Duration::from_secs(5)).unwrap()
+        Cache::open(
+            &dir.db(),
+            identity,
+            fingerprint,
+            Duration::from_secs(5),
+            true,
+        )
+        .unwrap()
     }
 
     fn key(m: &Mutant) -> (String, String) {
@@ -269,7 +325,31 @@ mod tests {
 
         let loaded = b.load().unwrap();
         assert_eq!(loaded[&key(&mutant(1))].status, ExecutionStatus::Failed);
-        assert_eq!(loaded[&key(&mutant(2))].status, ExecutionStatus::Timedout);
+        // Best status priority wins: Failed outranks own Timedout
+        assert_eq!(loaded[&key(&mutant(2))].status, ExecutionStatus::Failed);
+    }
+
+    #[test]
+    fn best_status_priority_wins_between_foreign_kills() {
+        let dir = TempDir::new("foreign-priority");
+        let a = open(&dir, "a");
+        a.store(&mutant(1), &result_for("crashed", ExecutionStatus::Crashed))
+            .unwrap();
+        drop(a);
+
+        let b = open(&dir, "b");
+        b.store(&mutant(1), &result_for("failed", ExecutionStatus::Failed))
+            .unwrap();
+        drop(b);
+
+        let c = open(&dir, "c");
+        let loaded = c.load().unwrap();
+        assert_eq!(loaded[&key(&mutant(1))].status, ExecutionStatus::Failed);
+        assert_eq!(loaded[&key(&mutant(1))].test_id.as_deref(), Some("failed"));
+
+        let foreign = c.foreign_kill(&mutant(1)).unwrap().unwrap();
+        assert_eq!(foreign.status, ExecutionStatus::Failed);
+        assert_eq!(foreign.test_id.as_deref(), Some("failed"));
     }
 
     #[test]
@@ -359,5 +439,92 @@ mod tests {
         assert_eq!(first, fingerprint(&[&file]).unwrap());
         std::fs::write(&file, b"two").unwrap();
         assert_ne!(first, fingerprint(&[&file]).unwrap());
+    }
+
+    #[test]
+    fn cached_kill_keeps_original_test_id() {
+        let dir = TempDir::new("test-id");
+        let a = open(&dir, "a");
+        a.store(
+            &mutant(1),
+            &result_for("program-a", ExecutionStatus::Failed),
+        )
+        .unwrap();
+        drop(a);
+
+        let b = open(&dir, "b");
+        let loaded = b.load().unwrap();
+        assert_eq!(
+            loaded[&key(&mutant(1))].test_id.as_deref(),
+            Some("program-a")
+        );
+
+        // A concurrent or later kill does not replace the oldest kill
+        b.store(
+            &mutant(1),
+            &result_for("program-b", ExecutionStatus::Failed),
+        )
+        .unwrap();
+        drop(b);
+
+        let loaded = open(&dir, "c").load().unwrap();
+        assert_eq!(
+            loaded[&key(&mutant(1))].test_id.as_deref(),
+            Some("program-a")
+        );
+    }
+
+    const OLD_SCHEMA: &str = r#"
+CREATE TABLE mutant (
+  mutant_id TEXT,
+  mutator TEXT,
+  filename TEXT,
+  directory TEXT,
+  line_number INT,
+  column_number INT,
+  end_line_number INT,
+  end_column_number INT,
+  execution_status INT,
+  exit_status INT,
+  duration INT,
+  stdout TEXT,
+  stderr TEXT,
+  mutation_replacement TEXT,
+  run_identity TEXT
+);
+"#;
+
+    fn create_old_schema(dir: &TempDir) {
+        Connection::open(dir.db())
+            .unwrap()
+            .execute_batch(OLD_SCHEMA)
+            .unwrap();
+    }
+
+    #[test]
+    fn incompatible_explicit_cache_is_an_error() {
+        let dir = TempDir::new("old-explicit");
+        create_old_schema(&dir);
+        let opened = Cache::open(&dir.db(), "a", "build", Duration::from_secs(5), false);
+        assert!(matches!(opened, Err(CacheOpenError::IncompatibleSchema)));
+    }
+
+    #[test]
+    fn incompatible_default_cache_is_recreated() {
+        let dir = TempDir::new("old-default");
+        create_old_schema(&dir);
+        let cache = Cache::open(&dir.db(), "a", "build", Duration::from_secs(5), true).unwrap();
+        assert!(cache.load().unwrap().is_empty());
+        cache
+            .store(
+                &mutant(1),
+                &result_for("program-a", ExecutionStatus::Failed),
+            )
+            .unwrap();
+        let loaded = cache.load().unwrap();
+        assert_eq!(
+            loaded[&key(&mutant(1))].test_id.as_deref(),
+            Some("program-a")
+        );
     }
 }
