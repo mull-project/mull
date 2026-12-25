@@ -153,9 +153,9 @@ def _mull_deps_extension(module_ctx):
                 )
                 http_archive(
                     name = irm_repo_name,
-                    integrity = "sha256-FyFy4xNbgNQOoOmW8+q84jwb5U2atEz7Uv5plBen6aY=",
-                    urls = ["https://github.com/mull-project/libirm/archive/dfaf9660867bad1814b0cae8e38f251a106fe858.zip"],
-                    strip_prefix = "libirm-dfaf9660867bad1814b0cae8e38f251a106fe858",
+                    integrity = "sha256-Q55R01pg/rlks1RY5VKsfRAD0MHvGMSAPlcwKLoUjtE=",
+                    urls = ["https://github.com/mull-project/libirm/archive/e45f8332108f4e2f9ed33bc42a32e5cd0cffa789.zip"],
+                    strip_prefix = "libirm-e45f8332108f4e2f9ed33bc42a32e5cd0cffa789",
                     build_file_content = IRM_BUILD_FILE.format(LLVM_VERSION = version),
                 )
 

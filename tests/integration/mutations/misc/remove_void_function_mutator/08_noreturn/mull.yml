@@ -1,0 +1,3 @@
+mutators:
+  - cxx_remove_void_call
+  - cxx_replace_scalar_call
