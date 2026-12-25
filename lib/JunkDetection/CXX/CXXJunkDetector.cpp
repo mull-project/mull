@@ -14,6 +14,7 @@
 
 #include <clang/Lex/Lexer.h>
 #include <irm/IRMutation.h>
+#include <llvm/Demangle/Demangle.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <optional>
@@ -120,6 +121,49 @@ static clang::Decl *emittedDecl(ASTUnitWrapper &ast, MutationPoint *point,
   return function ? enclosingDecl(function, ast.getSourceManager(), location) : nullptr;
 }
 
+static bool isConstructorOrDestructor(const std::string &name) {
+  llvm::ItaniumPartialDemangler demangler;
+  return !demangler.partialDemangle(name.c_str()) && demangler.isCtorOrDtor();
+}
+
+/// Other calls can have the location of the source call, e.g. the destructors of its temporaries
+static bool matchesCallee(ASTUnitWrapper &ast, MutationPoint *point, const clang::CallExpr *call) {
+  auto *instruction = llvm::dyn_cast<llvm::CallBase>(point->getOriginalValue());
+  if (!instruction || !instruction->getCalledFunction()) {
+    return true;
+  }
+  /// Only builtins like `memcpy` become intrinsics, `llvm.lifetime.end` and others are not calls
+  if (llvm::isa<llvm::IntrinsicInst>(instruction)) {
+    return call->getBuiltinCallee() != 0;
+  }
+
+  const clang::FunctionDecl *callee = call->getDirectCallee();
+  /// Can be an explicit destructor call
+  if (!callee && call->getCallee()->isTypeDependent()) {
+    return true;
+  }
+  std::string emitted = instruction->getCalledFunction()->getName().str();
+  bool destructor = llvm::isa_and_nonnull<clang::CXXDestructorDecl>(callee);
+  /// Not compared by name: a destructor has several and can be an alias of the base class one
+  if (destructor || isConstructorOrDestructor(emitted)) {
+    return destructor && isConstructorOrDestructor(emitted);
+  }
+
+  /// The emitted name can differ: devirtualized calls, `printf` turned into `puts`, etc.
+  auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+  if (!callee || callee->isDependentContext() || callee->getBuiltinID() ||
+      callee->isMultiVersion() || (method && method->isVirtual())) {
+    return true;
+  }
+  std::string expected = ast.getMangledName(callee);
+  /// Unnamed types are numbered in the order of mangling, which is not the same in the codegen
+  if (expected.find("$_") != std::string::npos) {
+    return true;
+  }
+  /// LLVM adds suffixes to the clones, e.g. `.specialized.1`
+  return emitted == expected || emitted.rfind(expected + ".", 0) == 0;
+}
+
 static const clang::Stmt *findMutantExpression(MutationPoint *point,
                                                VisitorParameters &visitorParameters,
                                                clang::Decl *decl) {
@@ -127,13 +171,7 @@ static const clang::Stmt *findMutantExpression(MutationPoint *point,
   case MutatorKind::CXX_RemoveVoidCall: {
     RemoveVoidFunctionVisitor visitor(visitorParameters);
     visitor.TraverseDecl(decl);
-    auto *call = llvm::cast_or_null<clang::CallExpr>(visitor.foundMutant());
-    /// Only builtins like `memcpy` become intrinsics, `llvm.lifetime.end` and others are not calls
-    if (call && llvm::isa<llvm::IntrinsicInst>(point->getOriginalValue()) &&
-        !call->getBuiltinCallee()) {
-      return nullptr;
-    }
-    return call;
+    return visitor.foundMutant();
   }
   case MutatorKind::CXX_ReplaceScalarCallZero:
   case MutatorKind::CXX_ReplaceScalarCallNonZero: {
@@ -328,6 +366,15 @@ bool CXXJunkDetector::isJunk(MutationPoint *point) {
     return true;
   }
 
+  MutatorKind kind = point->getMutator()->mutatorKind();
+  bool replacesCall = kind == MutatorKind::CXX_RemoveVoidCall ||
+                      kind == MutatorKind::CXX_ReplaceScalarCallZero ||
+                      kind == MutatorKind::CXX_ReplaceScalarCallNonZero;
+  auto *mutantCall = replacesCall ? llvm::dyn_cast<clang::CallExpr>(mutantExpression) : nullptr;
+  if (mutantCall && !matchesCallee(*ast, point, mutantCall)) {
+    return true;
+  }
+
   clang::SourceLocation mutantExpressionBeginLoc = mutantExpression->getSourceRange().getBegin();
   /// File locations: a macro argument is where it is written, not at the macro name
   bool startsAtMutation =
@@ -354,11 +401,7 @@ bool CXXJunkDetector::isJunk(MutationPoint *point) {
 
   /// Init-Const replaces the whole initializer, its mutation location is the variable name.
   /// Call mutators replace the whole call, a member call's location is the member name.
-  MutatorKind kind = point->getMutator()->mutatorKind();
-  bool replacesExpression = kind == MutatorKind::CXX_InitConst ||
-                            kind == MutatorKind::CXX_RemoveVoidCall ||
-                            kind == MutatorKind::CXX_ReplaceScalarCallZero ||
-                            kind == MutatorKind::CXX_ReplaceScalarCallNonZero;
+  bool replacesExpression = kind == MutatorKind::CXX_InitConst || replacesCall;
   if (replacesExpression) {
     sourceLocationEnd = mutantExpression->getSourceRange().getEnd();
   }
@@ -385,11 +428,9 @@ bool CXXJunkDetector::isJunk(MutationPoint *point) {
                     std::to_string(mutationColumn) + " (end: " + std::to_string(endLine) + ":" +
                     std::to_string(endColumn) + ")");
 
-  bool replacesCall = kind == MutatorKind::CXX_RemoveVoidCall ||
-                      kind == MutatorKind::CXX_ReplaceScalarCallZero ||
-                      kind == MutatorKind::CXX_ReplaceScalarCallNonZero;
-  if (auto call = llvm::dyn_cast<clang::CallExpr>(mutantExpression); call && replacesCall) {
-    std::optional<std::string> replacement = callReplacement(*ast, call, point->getReplacement());
+  if (mutantCall) {
+    std::optional<std::string> replacement =
+        callReplacement(*ast, mutantCall, point->getReplacement());
     if (!replacement) {
       return true;
     }
