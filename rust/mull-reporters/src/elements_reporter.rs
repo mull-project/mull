@@ -47,6 +47,8 @@ struct MutantResult {
     replacement: String,
     location: Location,
     status: MutantStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    killed_by: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -197,9 +199,15 @@ impl Reporter for ElementsReporter {
             }
 
             let status = execution_status_to_mutant_status(result.status);
-            if matches!(status, MutantStatus::Killed) {
+            let is_killed = matches!(status, MutantStatus::Killed);
+            if is_killed {
                 killed_count += 1;
             }
+            let killed_by = if is_killed {
+                result.test_id.clone().map(|test_id| vec![test_id])
+            } else {
+                None
+            };
 
             let mutant_result = MutantResult {
                 id: mutant.identifier.clone(),
@@ -216,6 +224,7 @@ impl Reporter for ElementsReporter {
                     },
                 },
                 status,
+                killed_by,
             };
 
             files.get_mut(filepath).unwrap().mutants.push(mutant_result);
@@ -267,5 +276,40 @@ impl Reporter for ElementsReporter {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mutant_result(killed_by: Option<Vec<String>>) -> MutantResult {
+        MutantResult {
+            id: "cxx_eq_to_ne:src/foo.cpp:10:12".into(),
+            mutator_name: "cxx_eq_to_ne".into(),
+            replacement: "!=".into(),
+            location: Location {
+                start: Position {
+                    line: 10,
+                    column: 12,
+                },
+                end: Position {
+                    line: 10,
+                    column: 14,
+                },
+            },
+            status: MutantStatus::Killed,
+            killed_by,
+        }
+    }
+
+    #[test]
+    fn serializes_killed_by_only_when_present() {
+        let value =
+            serde_json::to_value(mutant_result(Some(vec!["build/core-tests".into()]))).unwrap();
+        assert_eq!(value["killedBy"], serde_json::json!(["build/core-tests"]));
+
+        let value = serde_json::to_value(mutant_result(None)).unwrap();
+        assert!(value.get("killedBy").is_none());
     }
 }

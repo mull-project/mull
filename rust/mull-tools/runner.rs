@@ -182,6 +182,7 @@ fn run(
         running_time: start.elapsed().as_millis() as i64,
         stdout_output: collect(stdout_reader),
         stderr_output: collect(stderr_reader),
+        test_id: None,
     };
     // Set before the handler kills anything, so any death it caused is seen here
     if interrupted.load(Ordering::SeqCst) {

@@ -17,9 +17,9 @@ Features
 
     - ``sample.cpp:15:11: warning: Killed: Replaced >= with < [cxx_ge_to_lt]``
 
-  - SQLite Reporter: SQLite database file.
+  - SQLite Reporter: SQLite database file, including the test ID that killed each mutant.
 
-  - JSON file that conforms `mutation-testing-elements schema <https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema>`_
+  - JSON file that conforms `mutation-testing-elements schema <https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema>`_, including ``killedBy`` for killed mutants.
 
   - `Mutation Testing Elements HTML Reporter <https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/elements>`_
 
