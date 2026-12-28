@@ -60,3 +60,12 @@ Any mutations within the block marked by ``mull-off``/``mull-on`` will be ignore
        // mull-ignore-next: cxx_add_to_sub
        return a + b - c;
     }
+
+The mutators are separated by commas. Any text between a mutator and the next comma is ignored, so you can add a reason:
+
+.. code-block:: cpp
+
+    int ignore_with_reason(int a, int b) {
+       // mull-ignore-next: cxx_add_to_sub -- b is always zero
+       return a + b;
+    }

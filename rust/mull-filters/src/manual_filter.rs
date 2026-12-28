@@ -58,15 +58,13 @@ impl ManualFilter {
         };
 
         let after_needle = &line[pos + needle.len()..];
-        let cleaned: String = after_needle
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == ',')
-            .collect();
-
-        let mutators: Vec<&str> = cleaned
+        // Only the first word of each item is a mutator, it can be followed by a reason or code
+        let mutators: Vec<&str> = after_needle
             .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter_map(|item| {
+                item.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .find(|word| !word.is_empty())
+            })
             .collect();
 
         if mutators.is_empty() {
@@ -239,6 +237,45 @@ mod tests {
         assert!(result.contains("cxx_add_to_sub"));
         assert!(result.contains("cxx_sub_to_add"));
         assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_mutators_with_trailing_text() {
+        for line in [
+            "// mull-ignore: cxx_add_to_sub equivalent",
+            "// mull-ignore: cxx_add_to_sub -- equivalent",
+            "// mull-ignore: cxx_add_to_sub: equivalent",
+            "/* mull-ignore: cxx_add_to_sub */ return a + b;",
+        ] {
+            let result = ManualFilter::parse_mutators(line, "mull-ignore:");
+            assert!(result.contains("cxx_add_to_sub"), "{}", line);
+            assert_eq!(result.len(), 1, "{}", line);
+        }
+    }
+
+    #[test]
+    fn test_parse_mutators_multiple_with_trailing_text() {
+        let line = "// mull-ignore: cxx_add_to_sub, cxx_sub_to_add -- equivalent";
+        let result = ManualFilter::parse_mutators(line, "mull-ignore:");
+        assert!(result.contains("cxx_add_to_sub"));
+        assert!(result.contains("cxx_sub_to_add"));
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_mutators_with_punctuation() {
+        let line = "// mull-ignore: [cxx_add_to_sub], [cxx_sub_to_add],";
+        let result = ManualFilter::parse_mutators(line, "mull-ignore:");
+        assert!(result.contains("cxx_add_to_sub"));
+        assert!(result.contains("cxx_sub_to_add"));
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_mutators_empty_list() {
+        let line = "/* mull-ignore: */";
+        let result = ManualFilter::parse_mutators(line, "mull-ignore:");
+        assert_eq!(result, expand_mutator_groups(&["cxx_all"]));
     }
 
     #[test]
