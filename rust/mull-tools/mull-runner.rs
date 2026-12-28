@@ -7,7 +7,7 @@ mod runner;
 
 use crate::runner::{kill_programs_on_interrupt, run_program};
 use dynamic_libraries::find_dynamic_libraries;
-use mull_cache::{default_cache_path, fingerprint, Cache, RunIdentity};
+use mull_cache::{default_cache_path, fingerprint, Cache, CacheOpenError, RunIdentity};
 use mull_core::{
     config::RunnerCli, diag_debug, diag_error, diag_info, diag_warning,
     diagnostics::MullDiagnostics,
@@ -98,25 +98,30 @@ fn open_cache(
         Some(path) => PathBuf::from(path),
         None => default_cache_path(&identity, &fingerprint),
     };
-    let opened = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .map_err(|e| e.to_string())
-        .and_then(|_| {
-            Cache::open(
-                &path,
-                &identity.key(),
-                &fingerprint,
-                Duration::from_millis(cli.shared.sqlite_busy_timeout as u64),
-            )
-            .map_err(|e| e.to_string())
-        });
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            diag_warning!(diag, "Cannot open cache '{}': {}", path.display(), e);
+            return None;
+        }
+    }
+    let opened = Cache::open(
+        &path,
+        &identity.key(),
+        &fingerprint,
+        Duration::from_millis(cli.shared.sqlite_busy_timeout as u64),
+        cli.cache_path.is_none(),
+    );
     match opened {
         Ok(cache) => {
             diag_info!(diag, "Using cache: {}", path.display());
             Some(cache)
         }
+        Err(CacheOpenError::IncompatibleSchema) => diag_error!(
+            diag,
+            "Cannot open cache '{}': {}",
+            path.display(),
+            CacheOpenError::IncompatibleSchema
+        ),
         Err(e) => {
             diag_warning!(diag, "Cannot open cache '{}': {}", path.display(), e);
             None

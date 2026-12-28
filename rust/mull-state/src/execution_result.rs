@@ -8,6 +8,7 @@ pub struct ExecutionResult {
     pub running_time: i64,
     pub stdout_output: String,
     pub stderr_output: String,
+    pub test_id: Option<String>,
 }
 
 impl ExecutionResult {
