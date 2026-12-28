@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "mull-state",
@@ -8,4 +8,10 @@ rust_library(
         "//rust/mull-core",
         "@crates//:rusqlite",
     ],
+)
+
+rust_test(
+    name = "mull-state-tests",
+    size = "small",
+    crate = ":mull-state",
 )

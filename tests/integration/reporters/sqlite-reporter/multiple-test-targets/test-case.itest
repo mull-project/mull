@@ -13,8 +13,21 @@ CHECK_SUB:{{.*}}/math.h:6:12: warning: Killed: Replaced - with + [cxx_sub_to_add
 CHECK_SUB:{{.*}}/math.h:2:12: warning: Survived: Replaced + with - [cxx_add_to_sub]
 
 RUN: rm -rf %t.reports
-RUN: %mull_runner -allow-surviving -reporters=SQLite -report-dir %t.reports -report-name report %t.sub.exe
-RUN: %mull_runner -allow-surviving -reporters=SQLite -report-dir %t.reports -report-name report %t.add.exe
+RUN: %mull_runner --no-cache --test-id=sub-program -allow-surviving -reporters=SQLite -report-dir %t.reports -report-name report %t.sub.exe
+RUN: %mull_runner --no-cache --test-id=add-program -allow-surviving -reporters=SQLite -report-dir %t.reports -report-name report %t.add.exe
 RUN: %mull_reporter -ide-reporter-show-killed -allow-surviving -reporters=IDE %t.reports/report.sqlite | %filecheck %s --dump-input=fail --check-prefix=CHECK_COMBINED
 CHECK_COMBINED:{{.*}}/math.h:2:12: warning: Killed: Replaced + with - [cxx_add_to_sub]
 CHECK_COMBINED:{{.*}}/math.h:6:12: warning: Killed: Replaced - with + [cxx_sub_to_add]
+
+The killer's test ID survives aggregation and reporting.
+
+RUN: %mull_reporter -allow-surviving -reporters=SQLite -report-dir %t.reports -report-name selected %t.reports/report.sqlite
+RUN: %sqlite3 %t.reports/selected.sqlite "select mutator, test_id from mutant order by mutator" | %filecheck %s --dump-input=fail --check-prefix=CHECK_TEST_ID
+CHECK_TEST_ID: cxx_add_to_sub|add-program
+CHECK_TEST_ID-NEXT: cxx_sub_to_add|sub-program
+
+A database with an old schema is rejected when opened.
+
+RUN: %sqlite3 %t.legacy.sqlite "CREATE TABLE information (key TEXT, value TEXT); CREATE TABLE mutant (mutant_id TEXT, mutator TEXT, filename TEXT, directory TEXT, line_number INT, column_number INT, end_line_number INT, end_column_number INT, execution_status INT, exit_status INT, duration INT, stdout TEXT, stderr TEXT, mutation_replacement TEXT, run_identity TEXT);"
+RUN: (%mull_reporter -allow-surviving %t.legacy.sqlite 2>&1; test $? = 1) | %filecheck %s --dump-input=fail --check-prefix=CHECK_LEGACY
+CHECK_LEGACY: [error] Cannot restore execution state from {{.*}}legacy.sqlite: incompatible database schema

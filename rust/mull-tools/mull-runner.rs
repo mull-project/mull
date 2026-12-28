@@ -7,7 +7,7 @@ mod runner;
 
 use crate::runner::{kill_programs_on_interrupt, run_program};
 use dynamic_libraries::find_dynamic_libraries;
-use mull_cache::{default_cache_path, fingerprint, Cache, RunIdentity};
+use mull_cache::{default_cache_path, fingerprint, Cache, CacheOpenError, RunIdentity};
 use mull_core::{
     config::RunnerCli, diag_debug, diag_error, diag_info, diag_warning,
     diagnostics::MullDiagnostics,
@@ -98,25 +98,30 @@ fn open_cache(
         Some(path) => PathBuf::from(path),
         None => default_cache_path(&identity, &fingerprint),
     };
-    let opened = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .map_err(|e| e.to_string())
-        .and_then(|_| {
-            Cache::open(
-                &path,
-                &identity.key(),
-                &fingerprint,
-                Duration::from_millis(cli.shared.sqlite_busy_timeout as u64),
-            )
-            .map_err(|e| e.to_string())
-        });
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            diag_warning!(diag, "Cannot open cache '{}': {}", path.display(), e);
+            return None;
+        }
+    }
+    let opened = Cache::open(
+        &path,
+        &identity.key(),
+        &fingerprint,
+        Duration::from_millis(cli.shared.sqlite_busy_timeout as u64),
+        cli.cache_path.is_none(),
+    );
     match opened {
         Ok(cache) => {
             diag_info!(diag, "Using cache: {}", path.display());
             Some(cache)
         }
+        Err(CacheOpenError::IncompatibleSchema) => diag_error!(
+            diag,
+            "Cannot open cache '{}': {}",
+            path.display(),
+            CacheOpenError::IncompatibleSchema
+        ),
         Err(e) => {
             diag_warning!(diag, "Cannot open cache '{}': {}", path.display(), e);
             None
@@ -127,6 +132,7 @@ fn open_cache(
 struct MutantRun<'a> {
     executable: &'a str,
     args: &'a [String],
+    test_id: &'a str,
     timeout_ms: u64,
     minimum_timeout_ms: u64,
     capture_test_output: bool,
@@ -141,7 +147,10 @@ fn run_mutants(
     mutants: Vec<Mutant>,
 ) -> Vec<(Mutant, ExecutionResult)> {
     let MutantRun {
-        executable, args, ..
+        executable,
+        args,
+        test_id,
+        ..
     } = *run;
     diag_debug!(diag, "Running mutants for: {}", executable);
 
@@ -191,7 +200,7 @@ fn run_mutants(
                 executable,
                 args.join(" ")
             );
-            let result = run_program(
+            let mut result = run_program(
                 executable,
                 args,
                 &[(&mutant.identifier, "1")],
@@ -199,6 +208,7 @@ fn run_mutants(
                 run.capture_mutant_output,
             )
             .unwrap_or_else(|e| e.exit(diag, executable));
+            result.test_id = Some(test_id.to_string());
             diag_debug!(
                 diag,
                 "[{}/{}] {} -> {}, {}ms",
@@ -250,6 +260,7 @@ fn main() {
     diag_debug!(diag, "Found {} mutant(s)", mutants.len());
 
     let executable = cli.test_program.as_ref().unwrap_or(&input_file);
+    let test_id = cli.test_id.clone().unwrap_or_else(|| canonical(executable));
     let dry_run = cli.dry_run || config.dry_run_enabled;
     let cache = if dry_run || mutants.is_empty() {
         None
@@ -397,6 +408,7 @@ fn main() {
                 let run = MutantRun {
                     executable,
                     args,
+                    test_id: &test_id,
                     timeout_ms,
                     minimum_timeout_ms: cli.minimum_timeout.unwrap_or(30),
                     capture_test_output: config.capture_test_output,

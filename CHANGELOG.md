@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added `--test-id` to `mull-runner` and `killedBy` to the Mutation Testing Elements report
+- SQLite reporter now stores the test ID that produced each mutant result
+
 ## [0.40.0] - 23 Dec 2026
 
 - Improved performance of mutated programs: each mutant now calls `getenv` only once (by [@sansblues](https://github.com/sansblues)) [#1245](https://github.com/mull-project/mull/pull/1245)
