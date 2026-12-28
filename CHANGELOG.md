@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.41.0] - 28 Dec 2026
 
-- Added `--test-id` to `mull-runner` and `killedBy` to the Mutation Testing Elements report
-- SQLite reporter now stores the test ID that produced each mutant result
+- SQLite and Mutation Testing Elements reports now include the test program that killed a mutant, use `--test-id` to give it a custom name (by [@ligurio](https://github.com/ligurio)) [#1239](https://github.com/mull-project/mull/issues/1239) [#1251](https://github.com/mull-project/mull/pull/1251)
+- SQLite reports and explicit `--cache-path` caches created by older versions are no longer accepted and must be recreated [#1251](https://github.com/mull-project/mull/pull/1251)
+- `mull-ignore` comments now allow text after the mutators (by [@jbensondev](https://github.com/jbensondev)) [#1252](https://github.com/mull-project/mull/pull/1252)
+- Calls inside `try` blocks or in the scope of objects with destructors are now mutated when exceptions are enabled [#1250](https://github.com/mull-project/mull/pull/1250)
+- Fixed false survivors in call mutations when the call has temporary arguments [#1248](https://github.com/mull-project/mull/issues/1248) [#1249](https://github.com/mull-project/mull/pull/1249)
+
+- [All the changes](https://github.com/mull-project/mull/pulls?q=is%3Apr+merged%3A2026-12-23..2026-12-28)
 
 ## [0.40.0] - 23 Dec 2026
 
