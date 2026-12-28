@@ -69,15 +69,22 @@ Now you can examine contents of the database:
     );
     sqlite> .schema mutant
     CREATE TABLE mutant (
+      mutant_id TEXT,
       mutator TEXT,
       filename TEXT,
       directory TEXT,
       line_number INT,
       column_number INT,
-      status INT,
+      end_line_number INT,
+      end_column_number INT,
+      execution_status INT,
+      exit_status INT,
       duration INT,
       stdout TEXT,
-      stderr TEXT
+      stderr TEXT,
+      mutation_replacement TEXT,
+      run_identity TEXT,
+      test_id TEXT
     );
 
 The database contains two tables: ``mutant`` and ``information``.
@@ -103,22 +110,34 @@ And the ``mutant`` table stores the name of the mutation operator, the location 
 and information about the execution of each mutant: duration, status (passed, failed, etc) and the
 text from standard out and err streams.
 
+The ``test_id`` column identifies the test program that produced an execution result.
+By default it is the canonical path to the test program passed to ``mull-runner``, but it can be
+overridden with ``--test-id``, for example to record a CTest name or an individual test case.
+When results from several test programs are combined into one database, the test ID belongs to the
+execution result selected for each mutant.
+
 .. code-block::
 
     sqlite> select * from mutant limit 1;
-        mutant_id = cxx_add_to_sub:/tmp/sc-76UJhQXB4/fmt/include/fmt/core.h:822:23
+        mutant_id = cxx_add_to_sub:/tmp/sc-76UJhQXB4/fmt/include/fmt/core.h:822:23:822:25
           mutator = cxx_add_to_sub
          filename = /tmp/sc-76UJhQXB4/fmt/include/fmt/core.h
         directory =
       line_number = 822
     column_number = 23
-           status = 1
+  end_line_number = 822
+end_column_number = 25
+ execution_status = 1
+      exit_status = 1
          duration = 14
            stdout = [==========] Running 55 tests from 19 test suites.
     <truncated>
            stderr =
+mutation_replacement = -
+     run_identity =
+          test_id = /tmp/sc-76UJhQXB4/fmt/build/core-test
 
-The ``status`` field stores a numerical value as described in the following table:
+The ``execution_status`` field stores a numerical value as described in the following table:
 
 .. list-table::
    :header-rows: 1
@@ -171,12 +190,18 @@ Let's see what's wrong with that slow run:
 
 .. code-block::
 
-    sqlite> select mutant_id, status, duration from mutant order by duration desc limit 1;
+    sqlite> select mutant_id, execution_status, duration from mutant order by duration desc limit 1;
     mutant_id = cxx_add_to_sub:/tmp/sc-76UJhQXB4/fmt/include/fmt/format.h:684:23
-       status = 3
+ execution_status = 3
      duration = 104
 
 The mutant status is 3, which is a timeout according to the table above.
+
+To see which test program killed each mutant, select the execution status together with the test ID:
+
+.. code-block::
+
+    sqlite> select mutant_id, execution_status, test_id from mutant where execution_status in (1, 3, 4, 5, 7);
 
 Deeper dive
 ***********
@@ -192,7 +217,7 @@ Counting all the mutants is rather trivial but a bit lengthy, so let's create an
 
 .. code-block::
 
-    sqlite> create view killed_mutants as select * from mutant where status <> 2;
+    sqlite> create view killed_mutants as select * from mutant where execution_status <> 2;
     sqlite> select count(*) as killed from killed_mutants;
     killed = 4
 
