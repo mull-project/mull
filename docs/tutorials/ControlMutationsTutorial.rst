@@ -176,6 +176,27 @@ Like the path filters, ``mutationRanges`` works at both stages. ``mull-ir-fronte
 which makes the build of a large file much faster, and ``mull-runner`` only runs them.
 Combined with ``gitDiffRef``, only the mutants in both the diff and the ranges are kept.
 
+Call Filters
+------------
+
+When ``cxx_remove_void_call`` or ``cxx_replace_scalar_call`` is enabled, calls that are pure performance
+hints or logging helpers (such as ``std::vector::reserve``) often produce equivalent mutants without
+observable effect. You can exclude them by qualified callee name regex in ``mull.yml``:
+
+.. code-block:: yaml
+
+    excludeCalls:
+      - ^std::vector::reserve$
+      - ^std::basic_string::reserve$
+      - ^my_log::trace$
+
+Qualified names omit template arguments, parameter lists, and inline/anonymous namespaces (for example
+``std::vector<int>::reserve`` and ``std::__cxx11::basic_string<char>::reserve`` match
+``std::vector::reserve`` and ``std::basic_string::reserve``). Both the call mutation itself and mutations
+inside its argument expressions (such as ``input.size()`` in ``out.reserve(input.size())``) are skipped.
+Unlike path filters, ``excludeCalls`` runs at compile time inside ``mull-ir-frontend`` and requires junk
+detection to be enabled.
+
 Code Coverage Filter
 --------------------
 

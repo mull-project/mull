@@ -32,6 +32,8 @@
    includePaths: []
    # File path regex patterns to exclude from mutation testing.
    excludePaths: []
+   # Callee name regex patterns to exclude from mutation (both the call and its arguments).
+   excludeCalls: []
    # Git ref to diff against for incremental mutation testing.
    gitDiffRef: ""
    # Root directory of the git project.

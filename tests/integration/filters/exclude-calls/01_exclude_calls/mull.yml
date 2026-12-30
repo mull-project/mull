@@ -1,0 +1,14 @@
+mutators:
+  - cxx_remove_void_call
+  - cxx_replace_scalar_call
+  - cxx_add_to_sub
+excludeCalls:
+  - "^fake_std::vector::reserve$"
+  - "^fake_std::basic_string::reserve$"
+  - "^my_log::trace$"
+  - "^my_log::detail_log$"
+  - "^my_log::log_pair$"
+  - "^my_log::run_lazy$"
+  - "^my_log::Stream::operator<<$"
+  - "^Logger::trace$"
+  - "^hint_size$"

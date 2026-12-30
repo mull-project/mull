@@ -1,4 +1,5 @@
 use mull_core::diagnostics::MullDiagnostics as MullDiagnosticsInner;
+use mull_filters::CallFilter as CallFilterInner;
 use mull_filters::FilterMutantsConfig as FilterMutantsConfigInner;
 
 #[cxx::bridge]
@@ -64,6 +65,7 @@ mod ffi {
         compiler_flags: Vec<String>,
         include_paths: Vec<String>,
         exclude_paths: Vec<String>,
+        exclude_calls: Vec<String>,
 
         debug: DebugOptions,
         config_path: String,
@@ -91,6 +93,16 @@ mod ffi {
             mutant_ids: Vec<String>,
             config: FilterMutantsConfig,
         ) -> Vec<String>;
+
+        type CallFilter;
+
+        fn create_call_filter(
+            diag: &MullDiagnostics,
+            exclude_calls: &Vec<String>,
+            debug: bool,
+        ) -> Box<CallFilter>;
+        fn is_empty(self: &CallFilter) -> bool;
+        fn is_excluded(self: &CallFilter, callee_name: &str) -> bool;
 
         fn get_clang_resource_dir(compiler_path: &str) -> String;
 
@@ -189,6 +201,7 @@ fn convert_config(src: &mull_core::MullConfig) -> ffi::MullConfig {
         compiler_flags: src.compiler_flags.clone(),
         include_paths: src.include_paths.clone(),
         exclude_paths: src.exclude_paths.clone(),
+        exclude_calls: src.exclude_calls.clone(),
         debug: convert_debug_options(&src.debug),
         config_path: src.config_path.clone(),
     }
@@ -238,6 +251,30 @@ fn filter_mutants(
         debug_filepath: config.debug_filepath,
     };
     mull_filters::filter_mutants(&diag.0, mutant_ids, inner_config)
+}
+
+pub struct CallFilter(CallFilterInner);
+
+impl CallFilter {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn is_excluded(&self, callee_name: &str) -> bool {
+        self.0.is_excluded(callee_name)
+    }
+}
+
+fn create_call_filter(
+    diag: &MullDiagnostics,
+    exclude_calls: &Vec<String>,
+    debug: bool,
+) -> Box<CallFilter> {
+    Box::new(CallFilter(CallFilterInner::new(
+        &diag.0,
+        exclude_calls,
+        debug,
+    )))
 }
 
 fn get_clang_resource_dir(compiler_path: &str) -> String {

@@ -1,3 +1,4 @@
+mod call_filter;
 mod coverage_filter;
 mod file_ranges;
 mod filepath_filter;
@@ -7,6 +8,7 @@ mod manual_filter;
 mod mutation_ranges_filter;
 mod mutator_groups;
 
+pub use call_filter::CallFilter;
 pub use coverage_filter::{has_coverage, CoverageFilter};
 pub use filepath_filter::FilePathFilter;
 pub use filter_chain::{FilterChain, FilterChainConfig, FilterDecision, FilterResult};

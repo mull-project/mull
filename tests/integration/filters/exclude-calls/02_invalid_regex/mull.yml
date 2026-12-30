@@ -1,0 +1,6 @@
+mutators:
+  - cxx_remove_void_call
+excludeCalls:
+  - "[invalid"
+  - "^skip_me$"
+quiet: false
