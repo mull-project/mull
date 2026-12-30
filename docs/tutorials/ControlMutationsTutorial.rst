@@ -194,7 +194,12 @@ Qualified names omit template arguments, parameter lists, and inline/anonymous n
 ``std::vector<int>::reserve`` and ``std::__cxx11::basic_string<char>::reserve`` match
 ``std::vector::reserve`` and ``std::basic_string::reserve``). Both the call mutation itself and mutations
 inside its argument expressions (such as ``input.size()`` in ``out.reserve(input.size())``) are skipped.
-Unlike path filters, ``excludeCalls`` runs at compile time inside ``mull-ir-frontend`` and requires junk
+This can also hide useful mutants, e.g. in ``out.reserve(input.size() + 1)`` or in the body of a lambda argument.
+
+Use the name of the class that declares the function, not a typedef: ``std::basic_string::reserve``, not
+``std::string::reserve``. Constructors and calls through function pointers are not matched.
+
+Unlike the path filters, ``excludeCalls`` only works at compile time: rebuild after changing it. It needs junk
 detection to be enabled.
 
 Code Coverage Filter

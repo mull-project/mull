@@ -1,0 +1,5 @@
+mutators:
+  - cxx_remove_void_call
+  - cxx_add_to_sub
+excludeCalls:
+  - "^Buffer::hint$"

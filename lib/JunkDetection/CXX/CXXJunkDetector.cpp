@@ -226,13 +226,14 @@ static bool isCallExcluded(const CallFilter &callFilter, const clang::CallExpr *
 }
 
 static bool isInsideCallArgument(const clang::CallExpr *call, const clang::Stmt *child) {
-  unsigned startArg = 0;
-  if (llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-      llvm::isa_and_nonnull<clang::CXXMethodDecl>(call->getDirectCallee())) {
-    /// For member operator calls (e.g. `stream << x`), arg 0 is the receiver object.
-    startArg = 1;
-  }
-  for (unsigned i = startArg; i < call->getNumArgs(); ++i) {
+  auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
+  /// Arg 0 is the receiver object of member operators (e.g. `stream << x`) and of methods with an
+  /// explicit object parameter
+  bool receiverIsArgument = method && llvm::isa<clang::CXXOperatorCallExpr>(call);
+#if LLVM_VERSION_MAJOR >= 18
+  receiverIsArgument |= method && method->isExplicitObjectMemberFunction();
+#endif
+  for (unsigned i = receiverIsArgument ? 1 : 0; i < call->getNumArgs(); ++i) {
     if (call->getArg(i) == child) {
       return true;
     }
