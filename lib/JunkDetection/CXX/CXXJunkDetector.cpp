@@ -12,8 +12,11 @@
 #include "mull/Mutators/Mutator.h"
 #include "rust/mull-cxx-bridge/bridge.rs.h"
 
+#include <clang/AST/ParentMapContext.h>
 #include <clang/Lex/Lexer.h>
 #include <irm/IRMutation.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -21,8 +24,10 @@
 
 using namespace mull;
 
-CXXJunkDetector::CXXJunkDetector(const MullDiagnostics &diagnostics, ASTStorage &astStorage)
-    : diagnostics(diagnostics), astStorage(astStorage) {}
+CXXJunkDetector::CXXJunkDetector(const MullDiagnostics &diagnostics, ASTStorage &astStorage,
+                                 const CallFilter *callFilter, bool debugFilters)
+    : diagnostics(diagnostics), astStorage(astStorage), callFilter(callFilter),
+      debugFilters(debugFilters) {}
 
 /// IR `shl` and `mul` have no signedness: keeps the variant the source type computes in
 /// The replacement of a call keeps evaluating its object and arguments, like the IR does.
@@ -162,6 +167,129 @@ static bool matchesCallee(ASTUnitWrapper &ast, MutationPoint *point, const clang
   }
   /// LLVM adds suffixes to the clones, e.g. `.specialized.1`
   return emitted == expected || emitted.rfind(expected + ".", 0) == 0;
+}
+
+/// Qualified callee name without template arguments, parameter lists, or inline/anonymous
+/// namespaces (e.g. `std::vector::reserve`, `std::basic_string::reserve`).
+static std::string qualifiedCalleeName(const clang::FunctionDecl *callee) {
+  if (!callee) {
+    return {};
+  }
+  std::string leaf = callee->getNameAsString();
+  if (leaf.empty()) {
+    return {};
+  }
+  llvm::SmallVector<llvm::StringRef, 8> scopes;
+  for (const clang::DeclContext *ctx = callee->getDeclContext(); ctx; ctx = ctx->getParent()) {
+    if (auto *ns = llvm::dyn_cast<clang::NamespaceDecl>(ctx)) {
+      if (ns->isInline() || ns->isAnonymousNamespace()) {
+        continue;
+      }
+      llvm::StringRef name = ns->getName();
+      if (!name.empty()) {
+        scopes.push_back(name);
+      }
+    } else if (auto *record = llvm::dyn_cast<clang::RecordDecl>(ctx)) {
+      llvm::StringRef name = record->getName();
+      if (!name.empty()) {
+        scopes.push_back(name);
+      }
+    }
+  }
+  std::string qualified;
+  for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+    qualified.append(it->data(), it->size());
+    qualified.append("::");
+  }
+  qualified.append(leaf);
+  return qualified;
+}
+
+static bool isCallExcluded(const CallFilter &callFilter, const clang::CallExpr *call,
+                           const MullDiagnostics &diagnostics, bool debugFilters) {
+  if (!call) {
+    return false;
+  }
+  const clang::FunctionDecl *callee = call->getDirectCallee();
+  if (!callee) {
+    return false;
+  }
+  std::string name = qualifiedCalleeName(callee);
+  if (name.empty()) {
+    return false;
+  }
+  bool excluded = callFilter.is_excluded(name);
+  if (excluded && debugFilters) {
+    diagnostics.debug("CallFilter: skipping mutant in excluded call: " + name);
+  }
+  return excluded;
+}
+
+static bool isInsideCallArgument(const clang::CallExpr *call, const clang::Stmt *child) {
+  auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
+  /// Arg 0 is the receiver object of member operators (e.g. `stream << x`) and of methods with an
+  /// explicit object parameter
+  bool receiverIsArgument = method && llvm::isa<clang::CXXOperatorCallExpr>(call);
+#if LLVM_VERSION_MAJOR >= 18
+  receiverIsArgument |= method && method->isExplicitObjectMemberFunction();
+#endif
+  for (unsigned i = receiverIsArgument ? 1 : 0; i < call->getNumArgs(); ++i) {
+    if (call->getArg(i) == child) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool isExcludedByCallFilter(ASTUnitWrapper &ast, const CallFilter &callFilter,
+                                   const clang::Stmt *expression, const clang::CallExpr *mutantCall,
+                                   const MullDiagnostics &diagnostics, bool debugFilters) {
+  if (mutantCall && isCallExcluded(callFilter, mutantCall, diagnostics, debugFilters)) {
+    return true;
+  }
+
+  clang::ASTContext &context = ast.getASTContext();
+  llvm::SmallVector<clang::DynTypedNode, 16> worklist;
+  llvm::SmallPtrSet<const void *, 16> visited;
+  clang::DynTypedNode startNode = clang::DynTypedNode::create(*expression);
+  worklist.push_back(startNode);
+  visited.insert(startNode.getMemoizationData());
+
+  while (!worklist.empty()) {
+    clang::DynTypedNode current = worklist.pop_back_val();
+    const clang::Stmt *currentStmt = current.get<clang::Stmt>();
+    for (const clang::DynTypedNode &parent : context.getParents(current)) {
+      if (const auto *parentStmt = parent.get<clang::Stmt>()) {
+        if (currentStmt) {
+          if (auto *parentCall = llvm::dyn_cast<clang::CallExpr>(parentStmt)) {
+            if (isInsideCallArgument(parentCall, currentStmt) &&
+                isCallExcluded(callFilter, parentCall, diagnostics, debugFilters)) {
+              return true;
+            }
+          }
+        }
+      } else if (const auto *parentDecl = parent.get<clang::Decl>()) {
+        if (llvm::isa<clang::TranslationUnitDecl>(parentDecl) ||
+            llvm::isa<clang::NamespaceDecl>(parentDecl)) {
+          continue;
+        }
+        if (auto *fn = llvm::dyn_cast<clang::FunctionDecl>(parentDecl)) {
+          auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(fn);
+          if (!method || !method->getParent()->isLambda()) {
+            continue;
+          }
+        }
+      } else {
+        continue;
+      }
+
+      const void *key = parent.getMemoizationData();
+      if (key && visited.insert(key).second) {
+        worklist.push_back(parent);
+      }
+    }
+  }
+  return false;
 }
 
 static const clang::Stmt *findMutantExpression(MutationPoint *point,
@@ -372,6 +500,12 @@ bool CXXJunkDetector::isJunk(MutationPoint *point) {
                       kind == MutatorKind::CXX_ReplaceScalarCallNonZero;
   auto *mutantCall = replacesCall ? llvm::dyn_cast<clang::CallExpr>(mutantExpression) : nullptr;
   if (mutantCall && !matchesCallee(*ast, point, mutantCall)) {
+    return true;
+  }
+
+  if (callFilter && !callFilter->is_empty() &&
+      isExcludedByCallFilter(
+          *ast, *callFilter, mutantExpression, mutantCall, diagnostics, debugFilters)) {
     return true;
   }
 

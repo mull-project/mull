@@ -51,6 +51,7 @@ pub struct MullConfig {
     pub compiler_flags: Vec<String>,
     pub include_paths: Vec<String>,
     pub exclude_paths: Vec<String>,
+    pub exclude_calls: Vec<String>,
 
     pub debug: DebugOptions,
     pub config_path: String,
@@ -214,6 +215,7 @@ impl MullConfigSpec {
             compiler_flags: self.compiler_flags.clone(),
             include_paths: self.include_paths.clone(),
             exclude_paths: self.exclude_paths.clone(),
+            exclude_calls: self.exclude_calls.clone(),
             config_path: String::new(),
             debug: DebugOptions {
                 print_ir: self.debug.print_ir,

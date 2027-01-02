@@ -16,6 +16,7 @@
 #include <llvm/Support/JSON.h>
 
 #include <algorithm>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,7 +57,15 @@ filterOutJunk(const MullDiagnostics &diagnostics, const MullConfig &configuratio
                               cxxCompilationFlags,
                               bitcodeCompilationFlags);
 
-  mull::CXXJunkDetector junkDetector(diagnostics, astStorage);
+  std::optional<rust::Box<CallFilter>> callFilter;
+  if (!configuration.exclude_calls.empty()) {
+    callFilter.emplace(
+        create_call_filter(diagnostics, configuration.exclude_calls, configuration.debug.filters));
+  }
+  mull::CXXJunkDetector junkDetector(diagnostics,
+                                     astStorage,
+                                     callFilter ? callFilter->operator->() : nullptr,
+                                     configuration.debug.filters);
 
   std::vector<MutationPoint *> out;
   SingleTaskExecutor singleTask(diagnostics);
@@ -217,6 +226,8 @@ void mull::mutateBitcode(llvm::Module &module, const MullDiagnostics &diagnostic
   if (!configuration.junk_detection_disabled) {
     mutations =
         filterOutJunk(diagnostics, configuration, std::move(mutations), bitcodeCompilationFlags);
+  } else if (!configuration.exclude_calls.empty()) {
+    diagnostics.warning("excludeCalls has no effect when junkDetectionDisabled is enabled.");
   }
 
   singleTask.execute("Prepare mutations", [&]() {

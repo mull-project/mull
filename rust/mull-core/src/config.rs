@@ -64,6 +64,8 @@ pub struct MullConfigSpec {
     pub include_paths: Vec<String>,
     /// File path regex patterns to exclude from mutation testing.
     pub exclude_paths: Vec<String>,
+    /// Callee name regex patterns to exclude from mutation (both the call and its arguments).
+    pub exclude_calls: Vec<String>,
     /// Git ref to diff against for incremental mutation testing.
     pub git_diff_ref: String,
     /// Root directory of the git project.
@@ -98,6 +100,7 @@ impl Default for MullConfigSpec {
             junk_detection_disabled: false,
             include_paths: Vec::new(),
             exclude_paths: Vec::new(),
+            exclude_calls: Vec::new(),
             git_diff_ref: String::new(),
             git_project_root: String::new(),
             git_diff_paths: Vec::new(),
